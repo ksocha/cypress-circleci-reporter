@@ -7,7 +7,9 @@ const {
   EVENT_TEST_PASS,
   EVENT_TEST_PENDING,
   EVENT_SUITE_BEGIN,
+  EVENT_TEST_BEGIN,
   EVENT_TEST_END,
+  EVENT_TEST_RETRY,
 } = Runner.constants;
 
 export default class RunnerMock extends Runner {
@@ -24,6 +26,14 @@ export default class RunnerMock extends Runner {
     suite.tests = suite.tests || [];
 
     this.emit(EVENT_SUITE_BEGIN, suite);
+  };
+
+  beginTest = (test: Test) => {
+    this.emit(EVENT_TEST_BEGIN, test);
+  };
+
+  retry = (test: unknown, reason?: unknown) => {
+    this.emit(EVENT_TEST_RETRY, test, reason);
   };
 
   pass = (test: Test) => {

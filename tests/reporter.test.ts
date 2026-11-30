@@ -242,6 +242,162 @@ describe("reporter", () => {
     expect(output).not.toContain("passing");
   });
 
+  function readResultXML() {
+    const files = fs.readdirSync("./test_results/cypress");
+    return fs.readFileSync(`./test_results/cypress/${files[0]}`, "utf-8");
+  }
+
+  function createRetriedSuite() {
+    const flaky = new Test("flaky");
+    flaky.duration = 1200;
+
+    const nestedSuite = new Suite("nested");
+    nestedSuite.addTest(flaky);
+
+    const suite = new Suite("root");
+    suite.root = true;
+    suite.file = "path/to/file.spec.ts";
+    suite.addSuite(nestedSuite);
+
+    return { suite, nestedSuite, flaky };
+  }
+
+  it("records each retried attempt as a failed testcase when recordRetries is set", () => {
+    const startDate = new Date();
+    advanceTo(startDate);
+
+    const { suite, nestedSuite, flaky } = createRetriedSuite();
+    const runnerMock = new RunnerMock(suite, false);
+    new CypressCircleCIReporter(runnerMock, {
+      reporterOptions: { recordRetries: true, consoleOutput: false },
+    });
+
+    runnerMock.start();
+    runnerMock.startSuite(suite);
+    runnerMock.startSuite(nestedSuite);
+    runnerMock.beginTest(flaky);
+    // Mocha passes the test and the error.
+    runnerMock.retry(flaky, {
+      name: "AssertionError",
+      message: "first attempt",
+      stack: "AssertionError: first attempt",
+    });
+    runnerMock.pass(flaky);
+    advanceBy(200);
+    runnerMock.end();
+
+    expect(readResultXML()).toEqualXML(`
+      <?xml version="1.0" encoding="UTF-8"?>
+      <testsuite name="cypress" timestamp="${formatDate(startDate)}" time="${formatDuration(200)}" tests="2" failures="1" skipped="0">
+        <testcase name="flaky" file="path/to/file.spec.ts" time="0.0000" classname="root.nested">
+          <failure message="first attempt" type="AssertionError">
+            <![CDATA[AssertionError: first attempt]]>
+          </failure>
+        </testcase>
+        <testcase name="flaky" file="path/to/file.spec.ts" time="${formatDuration(1200)}" classname="root.nested"/>
+      </testsuite>`);
+  });
+
+  it("takes the suite path from the running test when a retried attempt has no parent", () => {
+    const startDate = new Date();
+    advanceTo(startDate);
+
+    const { suite, nestedSuite, flaky } = createRetriedSuite();
+    const runnerMock = new RunnerMock(suite, false);
+    new CypressCircleCIReporter(runnerMock, {
+      // As passed by `--reporter-options "recordRetries=true"`.
+      reporterOptions: { recordRetries: "true", consoleOutput: false },
+    });
+
+    runnerMock.start();
+    runnerMock.startSuite(suite);
+    runnerMock.startSuite(nestedSuite);
+    runnerMock.beginTest(flaky);
+    // Cypress passes a serialized attempt carrying its own error.
+    for (const message of ["attempt 1", "attempt 2"]) {
+      runnerMock.retry({
+        title: "flaky",
+        state: "failed",
+        duration: 900,
+        err: { name: "AssertionError", message, stack: message },
+      });
+    }
+    runnerMock.fail(flaky, { name: "AssertionError", message: "attempt 3" });
+    advanceBy(200);
+    runnerMock.end();
+
+    expect(readResultXML()).toEqualXML(`
+      <?xml version="1.0" encoding="UTF-8"?>
+      <testsuite name="cypress" timestamp="${formatDate(startDate)}" time="${formatDuration(200)}" tests="3" failures="3" skipped="0">
+        <testcase name="flaky" file="path/to/file.spec.ts" time="0.0000" classname="root.nested">
+          <failure message="attempt 1" type="AssertionError"><![CDATA[attempt 1]]></failure>
+        </testcase>
+        <testcase name="flaky" file="path/to/file.spec.ts" time="0.0000" classname="root.nested">
+          <failure message="attempt 2" type="AssertionError"><![CDATA[attempt 2]]></failure>
+        </testcase>
+        <testcase name="flaky" file="path/to/file.spec.ts" time="${formatDuration(1200)}" classname="root.nested">
+          <failure message="attempt 3" type="AssertionError"><![CDATA[attempt 3]]></failure>
+        </testcase>
+      </testsuite>`);
+  });
+
+  it("ignores retried attempts by default", () => {
+    const startDate = new Date();
+    advanceTo(startDate);
+
+    const { suite, nestedSuite, flaky } = createRetriedSuite();
+    const runnerMock = new RunnerMock(suite, false);
+    new CypressCircleCIReporter(runnerMock, {
+      reporterOptions: { consoleOutput: false },
+    });
+
+    runnerMock.start();
+    runnerMock.startSuite(suite);
+    runnerMock.startSuite(nestedSuite);
+    runnerMock.beginTest(flaky);
+    runnerMock.retry(flaky, { name: "AssertionError", message: "first" });
+    runnerMock.pass(flaky);
+    advanceBy(200);
+    runnerMock.end();
+
+    expect(readResultXML()).toEqualXML(`
+      <?xml version="1.0" encoding="UTF-8"?>
+      <testsuite name="cypress" timestamp="${formatDate(startDate)}" time="${formatDuration(200)}" tests="1" failures="0" skipped="0">
+        <testcase name="flaky" file="path/to/file.spec.ts" time="${formatDuration(1200)}" classname="root.nested"/>
+      </testsuite>`);
+  });
+
+  it("prints retried attempts to stdout", () => {
+    const { suite, nestedSuite, flaky } = createRetriedSuite();
+    const runnerMock = new RunnerMock(suite, false);
+    new CypressCircleCIReporter(runnerMock, {
+      reporterOptions: { recordRetries: true },
+    });
+
+    const captured: string[] = [];
+    const writeSpy = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation((s) => {
+        captured.push(String(s));
+        return true;
+      });
+
+    runnerMock.start();
+    runnerMock.startSuite(suite);
+    runnerMock.startSuite(nestedSuite);
+    runnerMock.beginTest(flaky);
+    runnerMock.retry(flaky, { name: "AssertionError", message: "first" });
+    runnerMock.pass(flaky);
+    runnerMock.end();
+
+    writeSpy.mockRestore();
+
+    const output = captured.join("");
+    expect(output).toContain("↻ nested flaky (failed, retrying)");
+    expect(output).toContain("first");
+    expect(output).toContain("1 passing, 0 failing, 0 pending");
+  });
+
   it(`throws error if 'resultFileName' does not contain '[hash]'`, () => {
     const suite = new Suite("root");
     suite.root = true;
