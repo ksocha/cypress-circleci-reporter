@@ -12,8 +12,24 @@ const {
   EVENT_TEST_FAIL,
   EVENT_TEST_PASS,
   EVENT_TEST_PENDING,
+  EVENT_TEST_RETRY,
   EVENT_SUITE_BEGIN,
 } = Runner.constants;
+
+type TestError = {
+  name?: string;
+  message?: unknown;
+  stack?: string;
+  inspect?: () => unknown;
+};
+
+type XMLBuilder = ReturnType<typeof create>;
+
+type FailedAttempt = {
+  title: string;
+  parent?: Test["parent"];
+  err?: TestError;
+};
 
 // Characters that are invalid or discouraged in XML 1.0 (http://www.w3.org/TR/xml/#charsets) and can occur in e.g. stacktraces.
 // With the `u` flag the surrogate range only matches lone surrogates, so emoji are kept.
@@ -37,14 +53,31 @@ function getClassname(test: Test) {
   return titles.join(".");
 }
 
+function getErrorMessage(err: TestError) {
+  if (err.message && typeof err.message.toString === "function") {
+    return String(err.message);
+  }
+  if (typeof err.inspect === "function") {
+    return String(err.inspect());
+  }
+  return "";
+}
+
+function isEnabled(option: unknown) {
+  // `--reporter-options` on the CLI passes every value as a string.
+  return option === true || option === "true";
+}
+
 class CypressCircleCIReporter extends Mocha.reporters.Base {
   file = "";
+
+  private currentTest: Test | undefined;
 
   private testStartedAt = Date.now();
 
   private runStartedAt = Date.now();
 
-  private counts = { passed: 0, failed: 0, pending: 0 };
+  private counts = { passed: 0, failed: 0, pending: 0, retried: 0 };
 
   constructor(runner: Runner, options?: MochaOptions) {
     super(runner, options);
@@ -56,6 +89,7 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
       options?.reporterOptions?.resultFileName || "cypress-[hash]";
     const consoleOutput: boolean =
       options?.reporterOptions?.consoleOutput !== false;
+    const recordRetries = isEnabled(options?.reporterOptions?.recordRetries);
 
     if (resultFileName.indexOf("[hash]") < 0) {
       throw new Error(`resultFileName must contain '[hash]'`);
@@ -84,7 +118,8 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
       }
     });
 
-    runner.on(EVENT_TEST_BEGIN, () => {
+    runner.on(EVENT_TEST_BEGIN, (test) => {
+      this.currentTest = test;
       this.testStartedAt = Date.now();
     });
 
@@ -100,25 +135,45 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
       }
     });
 
+    if (recordRetries) {
+      runner.on(EVENT_TEST_RETRY, (attempt: FailedAttempt, err?: TestError) => {
+        // Mocha passes the Test and the error. Cypress passes a plain object
+        // carrying `err` but no `parent`, so the suite path comes from the
+        // test that began; attempts always belong to the test that is running.
+        const test =
+          attempt.parent || !this.currentTest
+            ? (attempt as Test)
+            : this.currentTest;
+        const error = err || attempt.err || {};
+        const message = getErrorMessage(error);
+
+        this.counts.retried += 1;
+        this.addFailure(
+          // A file's total time is what timing-based test splitting weighs,
+          // so a retried attempt adds no time of its own.
+          root.ele("testcase", this.getTestcaseAttributes(test, 0)),
+          error,
+        );
+        if (consoleOutput) {
+          const title =
+            typeof test.fullTitle === "function"
+              ? test.fullTitle()
+              : attempt.title;
+          process.stdout.write(`  ↻ ${stripAnsi(title)} (failed, retrying)\n`);
+          process.stdout.write(`      ${message}\n`);
+        }
+      });
+    }
+
     runner.on(EVENT_TEST_FAIL, (test, err) => {
       const duration = this.getDuration(test);
-      let message = "";
-      if (err.message && typeof err.message.toString === "function") {
-        message = String(err.message);
-      } else if (typeof err.inspect === "function") {
-        message = String(err.inspect());
-      }
-
-      const failureMessage = err.stack || message;
+      const message = getErrorMessage(err);
 
       this.counts.failed += 1;
-      root
-        .ele("testcase", this.getTestcaseAttributes(test, duration))
-        .ele("failure", {
-          message: removeInvalidCharacters(message) || "",
-          type: err.name || "",
-        })
-        .ele({ $: removeInvalidCharacters(failureMessage) });
+      this.addFailure(
+        root.ele("testcase", this.getTestcaseAttributes(test, duration)),
+        err,
+      );
       if (consoleOutput) {
         process.stdout.write(
           `  ✗ ${stripAnsi(test.fullTitle())} (${duration}ms)\n`,
@@ -139,14 +194,15 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
     });
 
     runner.on(EVENT_RUN_END, () => {
-      const { passed, failed, pending } = this.counts;
+      const { passed, failed, pending, retried } = this.counts;
       const duration = (Date.now() - this.runStartedAt) / 1000;
 
       // Counted here rather than read from `runner.stats`, whose `tests` can
       // leave out skipped tests, so the totals always match the testcases.
       root.att("time", duration.toFixed(4));
-      root.att("tests", String(passed + failed + pending));
-      root.att("failures", String(failed));
+      // Each retried attempt is a <testcase> with a <failure> of its own.
+      root.att("tests", String(passed + failed + pending + retried));
+      root.att("failures", String(failed + retried));
       root.att("skipped", String(pending));
 
       if (consoleOutput) {
@@ -170,6 +226,17 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
       fs.writeFileSync(finalPath, xmlText, "utf-8");
     });
   }
+
+  private addFailure = (testcase: XMLBuilder, err: TestError) => {
+    const message = getErrorMessage(err);
+
+    testcase
+      .ele("failure", {
+        message: removeInvalidCharacters(message) || "",
+        type: err.name || "",
+      })
+      .ele({ $: removeInvalidCharacters(err.stack || message) });
+  };
 
   // Cypress reports no duration for some failures (e.g. command timeouts).
   // Recording 0 makes CircleCI's timing-based splitting treat those specs as
