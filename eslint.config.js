@@ -8,6 +8,7 @@ export default defineConfig([
   {
     ignores: [
       "cypress",
+      "e2e/project",
       "dist",
       "node_modules",
       "tsdown.config.ts",

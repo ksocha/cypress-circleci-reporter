@@ -38,6 +38,7 @@
     "build": "tsdown",
     "dev": "tsdown --watch",
     "test": "vitest run ./tests/ --globals",
+    "test:e2e": "vitest run ./e2e/ --hookTimeout=180000",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "lint:fix": "eslint --fix .",
