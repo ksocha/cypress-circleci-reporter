@@ -220,20 +220,14 @@ describe("reporter", () => {
     fs.rmSync(customDir, { recursive: true });
   });
 
-  it("uses time='0' when test duration is undefined", () => {
-    const startDate = new Date();
-    const startDateISO = formatDate(startDate);
-    advanceTo(startDate);
+  it("records measured wall time for a failed test without a duration", () => {
+    advanceTo(new Date());
 
-    const testDuration = 100;
-    const testFile = "path/to/file.spec.ts";
-
-    const test1 = new Test("no-duration-test");
-    // duration intentionally left undefined
+    const test1 = new Test("times out");
 
     const suite = new Suite("root");
     suite.root = true;
-    suite.file = testFile;
+    suite.file = "path/to/file.spec.ts";
     suite.addTest(test1);
 
     const runnerMock = new RunnerMock(suite, false);
@@ -243,21 +237,77 @@ describe("reporter", () => {
 
     runnerMock.start();
     runnerMock.startSuite(suite);
-    runnerMock.pass(test1);
 
-    advanceBy(testDuration);
+    // time spent before the test begins must not be counted
+    advanceBy(5000);
+    runnerMock.startTest(test1);
+    advanceBy(64000);
+    runnerMock.fail(test1, { name: "CypressError", message: "timed out" });
     runnerMock.end();
 
-    const testRunDurationFormatted = formatDuration(testDuration);
+    expect(readOutputXML()).toContain(
+      `name="times out" file="path/to/file.spec.ts" time="${formatDuration(64000)}"`,
+    );
+  });
+
+  it("measures from the previous test's end when there are no test-begin events", () => {
+    advanceTo(new Date());
+
+    const test1 = new Test("first timeout");
+    const test2 = new Test("second timeout");
+
+    const suite = new Suite("root");
+    suite.root = true;
+    suite.file = "path/to/file.spec.ts";
+    suite.addTest(test1);
+    suite.addTest(test2);
+
+    const runnerMock = new RunnerMock(suite, false);
+    new CypressCircleCIReporter(runnerMock, {
+      reporterOptions: { consoleOutput: false },
+    });
+
+    runnerMock.start();
+    runnerMock.startSuite(suite);
+    advanceBy(30000);
+    runnerMock.fail(test1, { name: "CypressError", message: "timeout 1" });
+    advanceBy(45000);
+    runnerMock.fail(test2, { name: "CypressError", message: "timeout 2" });
+    runnerMock.end();
 
     const actualXML = readOutputXML();
-    const expectedXML = `
-      <?xml version="1.0" encoding="UTF-8"?>
-      <testsuite name="cypress" timestamp="${startDateISO}" time="${testRunDurationFormatted}" tests="1" failures="0" skipped="0">
-        <testcase name="no-duration-test" file="${testFile}" time="0" classname="root"/>
-      </testsuite>`;
+    expect(actualXML).toContain(
+      `name="first timeout" file="path/to/file.spec.ts" time="${formatDuration(30000)}"`,
+    );
+    expect(actualXML).toContain(
+      `name="second timeout" file="path/to/file.spec.ts" time="${formatDuration(45000)}"`,
+    );
+  });
 
-    expect(actualXML).toEqualXML(expectedXML);
+  it("records zero time for a skipped test without a duration", () => {
+    advanceTo(new Date());
+
+    const test1 = new Test("skipped");
+
+    const suite = new Suite("root");
+    suite.root = true;
+    suite.file = "path/to/file.spec.ts";
+    suite.addTest(test1);
+
+    const runnerMock = new RunnerMock(suite, false);
+    new CypressCircleCIReporter(runnerMock, {
+      reporterOptions: { consoleOutput: false },
+    });
+
+    runnerMock.start();
+    runnerMock.startSuite(suite);
+    advanceBy(2000);
+    runnerMock.pending(test1);
+    runnerMock.end();
+
+    expect(readOutputXML()).toContain(
+      `name="skipped" file="path/to/file.spec.ts" time="${formatDuration(0)}"`,
+    );
   });
 
   it("produces dotted classname for deeply nested suites", () => {
@@ -539,6 +589,43 @@ describe("reporter", () => {
     expect(output).toContain("some error");
     expect(output).toContain("- test3 (pending)");
     expect(output).toContain("1 passing, 1 failing, 1 pending");
+  });
+
+  it("counts passing tests correctly when skipped tests emit no test-end event", () => {
+    const test1 = new Test("test1");
+    test1.duration = 1200;
+    const test2 = new Test("test2");
+
+    const suite = new Suite("root");
+    suite.root = true;
+    suite.file = "path/to/file.spec.ts";
+    suite.addTest(test1);
+    suite.addTest(test2);
+
+    const runnerMock = new RunnerMock(suite, false);
+    // Cypress doesn't include skipped tests in the total test count
+    runnerMock.pending = (test) => {
+      runnerMock.emit("pending", test);
+    };
+    new CypressCircleCIReporter(runnerMock);
+
+    const captured: string[] = [];
+    const writeSpy = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation((s) => {
+        captured.push(String(s));
+        return true;
+      });
+
+    runnerMock.start();
+    runnerMock.startSuite(suite);
+    runnerMock.pass(test1);
+    runnerMock.pending(test2);
+    runnerMock.end();
+
+    writeSpy.mockRestore();
+
+    expect(captured.join("")).toContain("1 passing, 0 failing, 1 pending");
   });
 
   it("suppresses console output when consoleOutput is false", () => {
