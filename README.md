@@ -8,7 +8,7 @@ Cypress test reporter for CircleCI based on [mocha-junit-reporter](https://githu
 
 ## Requirements
 
-- Cypress 3.8.3 or newer
+- Cypress 10 or newer
 - Node.js 20.0.0 or newer
 - Mocha 7 or newer (bundled with Cypress; only needed separately for standalone use)
 

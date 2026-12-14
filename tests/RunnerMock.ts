@@ -42,8 +42,8 @@ export default class RunnerMock extends Runner {
   };
 
   pending = (test: Test) => {
+    // Cypress doesn't always emit a test-end event for skipped tests.
     this.emit(EVENT_TEST_PENDING, test);
-    this.endTest(test);
   };
 
   endTest = (test: Test) => {

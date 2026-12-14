@@ -250,6 +250,40 @@ describe("reporter", () => {
     );
   });
 
+  it("prints the same measured time to stdout for a test without a duration", () => {
+    advanceTo(new Date());
+
+    const test1 = new Test("times out");
+
+    const suite = new Suite("root");
+    suite.root = true;
+    suite.file = "path/to/file.spec.ts";
+    suite.addTest(test1);
+
+    const runnerMock = new RunnerMock(suite, false);
+    new CypressCircleCIReporter(runnerMock);
+
+    const captured: string[] = [];
+    const writeSpy = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation((s) => {
+        captured.push(String(s));
+        return true;
+      });
+
+    runnerMock.start();
+    runnerMock.startSuite(suite);
+    runnerMock.startTest(test1);
+    advanceBy(64000);
+    runnerMock.fail(test1, { name: "CypressError", message: "timed out" });
+    runnerMock.end();
+
+    writeSpy.mockRestore();
+
+    expect(captured.join("")).toContain("✗ times out (64000ms)");
+    expect(readOutputXML()).toContain(`time="${formatDuration(64000)}"`);
+  });
+
   it("measures from the previous test's end when there are no test-begin events", () => {
     advanceTo(new Date());
 
@@ -444,6 +478,58 @@ describe("reporter", () => {
       </testsuite>`;
 
     expect(actualXML).toEqualXML(expectedXML);
+  });
+
+  it("strips invalid XML characters from test and suite titles", () => {
+    const test1 = new Test("rejects \u0000 in \uFFFEinput 😀");
+
+    const suite = new Suite("ro\u0007ot");
+    suite.root = true;
+    suite.file = "path/to/file.spec.ts";
+    suite.addTest(test1);
+
+    const runnerMock = new RunnerMock(suite, false);
+    new CypressCircleCIReporter(runnerMock, {
+      reporterOptions: { consoleOutput: false },
+    });
+
+    runnerMock.start();
+    runnerMock.startSuite(suite);
+    runnerMock.pass(test1);
+    runnerMock.end();
+
+    const actualXML = readOutputXML();
+    expect(actualXML).toContain('name="rejects  in input 😀"');
+    expect(actualXML).toContain('classname="root"');
+  });
+
+  it("keeps emoji and other valid characters in failure messages", () => {
+    const test1 = new Test("test1");
+
+    const suite = new Suite("root");
+    suite.root = true;
+    suite.file = "path/to/file.spec.ts";
+    suite.addTest(test1);
+
+    const runnerMock = new RunnerMock(suite, false);
+    new CypressCircleCIReporter(runnerMock, {
+      reporterOptions: { consoleOutput: false },
+    });
+
+    const message = "expected '😀' to equal '😢' \uC008 \uFDFA";
+
+    runnerMock.start();
+    runnerMock.startSuite(suite);
+    runnerMock.fail(test1, {
+      name: "AssertionError",
+      message: `${message}\uD83D`,
+      stack: `stack: ${message}\uDE00`,
+    });
+    runnerMock.end();
+
+    const actualXML = readOutputXML();
+    expect(actualXML).toContain(`message="${message}"`);
+    expect(actualXML).toContain(`<![CDATA[stack: ${message}]]>`);
   });
 
   it("strips invalid XML characters from failure messages", () => {
