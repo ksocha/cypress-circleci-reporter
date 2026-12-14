@@ -1,13 +1,14 @@
 import { create } from "xmlbuilder2";
 import Mocha, { Runner, Test, type MochaOptions } from "mocha";
 import createStatsCollector from "mocha/lib/stats-collector";
-import fs from "fs";
-import path from "path";
-import crypto from "crypto";
-import stripAnsi from "strip-ansi";
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { stripVTControlCharacters as stripAnsi } from "node:util";
 
 const {
   EVENT_RUN_END,
+  EVENT_TEST_BEGIN,
   EVENT_TEST_FAIL,
   EVENT_TEST_PASS,
   EVENT_TEST_PENDING,
@@ -37,6 +38,8 @@ function getClassname(test: Test) {
 
 class CypressCircleCIReporter extends Mocha.reporters.Base {
   file = "";
+
+  private testStartedAt = Date.now();
 
   constructor(runner: Runner, options?: MochaOptions) {
     super(runner, options);
@@ -73,10 +76,16 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
       }
     });
 
+    runner.on(EVENT_TEST_BEGIN, () => {
+      this.testStartedAt = Date.now();
+    });
+
     runner.on(EVENT_TEST_PASS, (test) => {
       root.ele("testcase", this.getTestcaseAttributes(test));
       if (consoleOutput) {
-        process.stdout.write(`  ✓ ${stripAnsi(test.fullTitle())} (${test.duration || 0}ms)\n`);
+        process.stdout.write(
+          `  ✓ ${stripAnsi(test.fullTitle())} (${test.duration || 0}ms)\n`,
+        );
       }
     });
 
@@ -98,13 +107,16 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
         })
         .ele({ $: removeInvalidCharacters(failureMessage) });
       if (consoleOutput) {
-        process.stdout.write(`  ✗ ${stripAnsi(test.fullTitle())} (${test.duration || 0}ms)\n`);
+        process.stdout.write(
+          `  ✗ ${stripAnsi(test.fullTitle())} (${test.duration || 0}ms)\n`,
+        );
         process.stdout.write(`      ${message}\n`);
       }
     });
 
     runner.on(EVENT_TEST_PENDING, (test) => {
-      root.ele("testcase", this.getTestcaseAttributes(test));
+      // skipped tests don't run, so elapsed time (e.g. from hooks) isn't theirs
+      root.ele("testcase", this.getTestcaseAttributes(test, 0));
       if (consoleOutput) {
         process.stdout.write(`  - ${stripAnsi(test.fullTitle())} (pending)\n`);
       }
@@ -117,11 +129,13 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
       root.att("skipped", String(runner.stats?.pending || 0));
 
       if (consoleOutput) {
-        const passed = (runner.stats?.tests || 0) - (runner.stats?.failures || 0) - (runner.stats?.pending || 0);
+        const passed = runner.stats?.passes || 0;
         const failed = runner.stats?.failures || 0;
         const pending = runner.stats?.pending || 0;
         const duration = ((runner.stats?.duration || 0) / 1000).toFixed(2);
-        process.stdout.write(`\n  ${passed} passing, ${failed} failing, ${pending} pending (${duration}s)\n\n`);
+        process.stdout.write(
+          `\n  ${passed} passing, ${failed} failing, ${pending} pending (${duration}s)\n\n`,
+        );
       }
 
       const xmlText = root.end({ prettyPrint: true }).toString();
@@ -140,14 +154,18 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
     });
   }
 
-  private getTestcaseAttributes = (test: Test) => {
+  // Cypress reports no duration for some failures (e.g. command timeouts).
+  // Recording 0 makes CircleCI's timing-based splitting treat those specs as
+  // free, so fall back to the time since the test began (or the previous ended).
+  private getTestcaseAttributes = (
+    test: Test,
+    fallbackDuration = Date.now() - this.testStartedAt,
+  ) => {
+    this.testStartedAt = Date.now();
     return {
       name: stripAnsi(test.title),
       file: this.file,
-      time:
-        typeof test.duration === "undefined"
-          ? 0
-          : (test.duration / 1000).toFixed(4),
+      time: ((test.duration ?? fallbackDuration) / 1000).toFixed(4),
       classname: stripAnsi(getClassname(test)),
     };
   };
