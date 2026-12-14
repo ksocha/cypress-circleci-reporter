@@ -23,6 +23,9 @@ jobs:
       - run:
           name: Run linter
           command: pnpm lint
+      - run:
+          name: Check types
+          command: pnpm typecheck
 
   run_unit_tests:
     executor: node
@@ -33,6 +36,28 @@ jobs:
       - run:
           name: Run unit tests
           command: pnpm test
+
+  run_e2e_tests:
+    executor: node_cypress
+    parameters:
+      cypress_version:
+        type: string
+    steps:
+      - checkout
+      - run:
+          name: Enable pnpm
+          command: corepack enable pnpm
+      - run:
+          name: Install packages with Cypress << parameters.cypress_version >>
+          command: pnpm add --save-dev --save-exact cypress@<< parameters.cypress_version >>
+      - run:
+          name: Build reporter
+          command: pnpm build
+      # Some of the specs fail on purpose, so their reports are checked by the
+      # test itself and not uploaded with store_test_results.
+      - run:
+          name: Check reports from a real Cypress run
+          command: pnpm test:e2e
 
   run_cypress_tests:
     executor: node_cypress
@@ -62,5 +87,13 @@ workflows:
     jobs:
       - run_linter
       - run_unit_tests
+      - run_e2e_tests:
+          matrix:
+            parameters:
+              cypress_version:
+                - "10.0.0" # oldest supported
+                - "12.3.0" # first to report retried attempts
+                - "15.21.2"
+                - "16.5.1"
       # below step is only for testing purposes
       # - run_cypress_tests
