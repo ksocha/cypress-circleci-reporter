@@ -25,8 +25,9 @@ type TestError = {
 
 type XMLBuilder = ReturnType<typeof create>;
 
-type FailedAttempt = {
+type RetryAttempt = {
   title: string;
+  state?: string;
   parent?: Test["parent"];
   err?: TestError;
 };
@@ -64,7 +65,7 @@ function getErrorMessage(err: TestError) {
 }
 
 function isEnabled(option: unknown) {
-  // `--reporter-options` on the CLI passes every value as a string.
+  // The value may arrive as a string when set through `--reporter-options`.
   return option === true || option === "true";
 }
 
@@ -136,7 +137,12 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
     });
 
     if (recordRetries) {
-      runner.on(EVENT_TEST_RETRY, (attempt: FailedAttempt, err?: TestError) => {
+      runner.on(EVENT_TEST_RETRY, (attempt: RetryAttempt, err?: TestError) => {
+        // With experimental retries, Cypress also re-runs attempts that passed.
+        if (attempt.state === "passed") {
+          return;
+        }
+
         // Mocha passes the Test and the error. Cypress passes a plain object
         // carrying `err` but no `parent`, so the suite path comes from the
         // test that began; attempts always belong to the test that is running.

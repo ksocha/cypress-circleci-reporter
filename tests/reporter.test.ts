@@ -842,6 +842,33 @@ describe("reporter", () => {
       </testsuite>`);
   });
 
+  it("does not record a retried attempt that passed", () => {
+    const { suite, nestedSuite, flaky } = createRetriedSuite();
+    const runnerMock = new RunnerMock(suite, false);
+    new CypressCircleCIReporter(runnerMock, {
+      reporterOptions: { recordRetries: true, consoleOutput: false },
+    });
+
+    runnerMock.start();
+    runnerMock.startSuite(suite);
+    runnerMock.startSuite(nestedSuite);
+    runnerMock.startTest(flaky);
+    runnerMock.retry({
+      title: "flaky",
+      state: "failed",
+      err: { name: "AssertionError", message: "attempt 1" },
+    });
+    // Cypress's experimental retries can require more than one passing attempt.
+    runnerMock.retry({ title: "flaky", state: "passed" });
+    runnerMock.pass(flaky);
+    runnerMock.end();
+
+    const actualXML = readOutputXML();
+    expect(actualXML).toContain('tests="2" failures="1" skipped="0"');
+    expect(actualXML.match(/<testcase /g)).toHaveLength(2);
+    expect(actualXML.match(/<failure /g)).toHaveLength(1);
+  });
+
   it("ignores retried attempts by default", () => {
     const startDate = new Date();
     advanceTo(startDate);
