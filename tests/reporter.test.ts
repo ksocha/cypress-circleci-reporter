@@ -115,16 +115,14 @@ describe("reporter", () => {
       <testsuite name="cypress" timestamp="${startDateISO}" time="${testRunDurationFormatted}" tests="5" failures="2" skipped="1">
         <testcase name="${test1.title}" file="${testFile}" time="${test1DurationFormatted}" classname="root"/>
         <testcase name="${test2.title}" file="${testFile}" time="${test2DurationFormatted}" classname="root">
-          <failure message="some test message" type="TestError">
-            <![CDATA[some test message]]>
-          </failure>
+          <failure message="some test message" type="TestError">some test message</failure>
         </testcase>
         <testcase name="${test3.title}" file="${testFile}" time="${test3DurationFormatted}" classname="root">
-          <failure message="" type="">
-            <![CDATA[some test stack]]>
-          </failure>
+          <failure message="" type="">some test stack</failure>
         </testcase>
-        <testcase name="${test4.title}" file="${testFile}" time="${test4DurationFormatted}" classname="root"/>
+        <testcase name="${test4.title}" file="${testFile}" time="${test4DurationFormatted}" classname="root">
+          <skipped/>
+        </testcase>
         <testcase name="${test5.title}" file="${testFile}" time="${test5DurationFormatted}" classname="root.nested"/>
       </testsuite>`;
 
@@ -471,9 +469,7 @@ describe("reporter", () => {
       <?xml version="1.0" encoding="UTF-8"?>
       <testsuite name="cypress" timestamp="${startDateISO}" time="${testRunDurationFormatted}" tests="1" failures="1" skipped="0">
         <testcase name="test1" file="${testFile}" time="${test1DurationFormatted}" classname="root">
-          <failure message="inspected error" type="">
-            <![CDATA[inspected error]]>
-          </failure>
+          <failure message="inspected error" type="">inspected error</failure>
         </testcase>
       </testsuite>`;
 
@@ -529,7 +525,53 @@ describe("reporter", () => {
 
     const actualXML = readOutputXML();
     expect(actualXML).toContain(`message="${message}"`);
-    expect(actualXML).toContain(`<![CDATA[stack: ${message}]]>`);
+    expect(actualXML).toContain(`>stack: ${message}</failure>`);
+  });
+
+  function reportFailure(err: unknown) {
+    const test1 = new Test("test1");
+
+    const suite = new Suite("root");
+    suite.root = true;
+    suite.file = "path/to/file.spec.ts";
+    suite.addTest(test1);
+
+    const runnerMock = new RunnerMock(suite, false);
+    new CypressCircleCIReporter(runnerMock, {
+      reporterOptions: { consoleOutput: false },
+    });
+
+    runnerMock.start();
+    runnerMock.startSuite(suite);
+    runnerMock.fail(test1, err);
+    runnerMock.end();
+
+    return readOutputXML();
+  }
+
+  it("escapes markup, entities and CDATA terminators in failure messages", () => {
+    const text = "boom ]]> <b>&amp; &nbsp; a & b";
+    const escaped = "boom ]]&gt; &lt;b&gt;&amp;amp; &amp;nbsp; a &amp; b";
+
+    const actualXML = reportFailure({
+      name: "Error",
+      message: text,
+      stack: `stack: ${text}`,
+    });
+
+    expect(actualXML).toContain(`message="${escaped}"`);
+    expect(actualXML).toContain(`>stack: ${escaped}</failure>`);
+  });
+
+  it("strips ANSI escape codes from failure messages", () => {
+    const actualXML = reportFailure({
+      name: "Error",
+      message: "\u001B[31mred\u001B[39m message",
+      stack: "\u001B[31mred\u001B[39m stack",
+    });
+
+    expect(actualXML).toContain('message="red message"');
+    expect(actualXML).toContain(">red stack</failure>");
   });
 
   it("strips invalid XML characters from failure messages", () => {
@@ -572,9 +614,7 @@ describe("reporter", () => {
       <?xml version="1.0" encoding="UTF-8"?>
       <testsuite name="cypress" timestamp="${startDateISO}" time="${testRunDurationFormatted}" tests="1" failures="1" skipped="0">
         <testcase name="test1" file="${testFile}" time="${test1DurationFormatted}" classname="root">
-          <failure message="errorwithinvalid" type="BadError">
-            <![CDATA[stackwithinvalid]]>
-          </failure>
+          <failure message="errorwithinvalid" type="BadError">stackwithinvalid</failure>
         </testcase>
       </testsuite>`;
 
@@ -791,9 +831,7 @@ describe("reporter", () => {
       <?xml version="1.0" encoding="UTF-8"?>
       <testsuite name="cypress" timestamp="${formatDate(startDate)}" time="${formatDuration(200)}" tests="2" failures="1" skipped="0">
         <testcase name="flaky" file="path/to/file.spec.ts" time="0.0000" classname="root.nested">
-          <failure message="first attempt" type="AssertionError">
-            <![CDATA[AssertionError: first attempt]]>
-          </failure>
+          <failure message="first attempt" type="AssertionError">AssertionError: first attempt</failure>
         </testcase>
         <testcase name="flaky" file="path/to/file.spec.ts" time="${formatDuration(1200)}" classname="root.nested"/>
       </testsuite>`);
@@ -831,13 +869,13 @@ describe("reporter", () => {
       <?xml version="1.0" encoding="UTF-8"?>
       <testsuite name="cypress" timestamp="${formatDate(startDate)}" time="${formatDuration(200)}" tests="3" failures="3" skipped="0">
         <testcase name="flaky" file="path/to/file.spec.ts" time="0.0000" classname="root.nested">
-          <failure message="attempt 1" type="AssertionError"><![CDATA[attempt 1]]></failure>
+          <failure message="attempt 1" type="AssertionError">attempt 1</failure>
         </testcase>
         <testcase name="flaky" file="path/to/file.spec.ts" time="0.0000" classname="root.nested">
-          <failure message="attempt 2" type="AssertionError"><![CDATA[attempt 2]]></failure>
+          <failure message="attempt 2" type="AssertionError">attempt 2</failure>
         </testcase>
         <testcase name="flaky" file="path/to/file.spec.ts" time="${formatDuration(1200)}" classname="root.nested">
-          <failure message="attempt 3" type="AssertionError"><![CDATA[attempt 3]]></failure>
+          <failure message="attempt 3" type="AssertionError">attempt 3</failure>
         </testcase>
       </testsuite>`);
   });

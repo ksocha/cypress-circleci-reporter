@@ -38,8 +38,16 @@ type RetryAttempt = {
 const INVALID_CHARACTERS_REGEX =
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u0084\u0086-\u009F\uD800-\uDFFF\uFDD0-\uFDEF\uFFFE\uFFFF]/gu; // eslint-disable-line no-control-regex
 
-function removeInvalidCharacters(input: string) {
-  return input ? input.replace(INVALID_CHARACTERS_REGEX, "") : input;
+function toXMLText(input: string) {
+  // ANSI codes go first: removing their escape character alone would leave
+  // the rest of the code (e.g. "[31m") behind.
+  return (
+    stripAnsi(input)
+      .replace(INVALID_CHARACTERS_REGEX, "")
+      // xmlbuilder2 leaves anything that looks like an entity unescaped, so a
+      // literal "&nbsp;" would make the whole report malformed.
+      .replace(/&/g, "&amp;")
+  );
 }
 
 function getClassname(test: Test) {
@@ -193,7 +201,9 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
       const duration = this.getDuration(test, 0);
 
       this.counts.pending += 1;
-      root.ele("testcase", this.getTestcaseAttributes(test, duration));
+      root
+        .ele("testcase", this.getTestcaseAttributes(test, duration))
+        .ele("skipped");
       if (consoleOutput) {
         process.stdout.write(`  - ${stripAnsi(test.fullTitle())} (pending)\n`);
       }
@@ -238,10 +248,11 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
 
     testcase
       .ele("failure", {
-        message: removeInvalidCharacters(message) || "",
-        type: err.name || "",
+        message: toXMLText(message),
+        type: toXMLText(String(err.name || "")),
       })
-      .ele({ $: removeInvalidCharacters(err.stack || message) });
+      // Not CDATA, which can't contain "]]>" and makes xmlbuilder2 throw.
+      .txt(toXMLText(String(err.stack || message)));
   };
 
   // Cypress reports no duration for some failures (e.g. command timeouts).
@@ -257,10 +268,10 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
 
   private getTestcaseAttributes = (test: Test, duration: number) => {
     return {
-      name: removeInvalidCharacters(stripAnsi(test.title)),
+      name: toXMLText(test.title),
       file: this.file,
       time: (duration / 1000).toFixed(4),
-      classname: removeInvalidCharacters(stripAnsi(getClassname(test))),
+      classname: toXMLText(getClassname(test)),
     };
   };
 }
