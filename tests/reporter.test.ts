@@ -1,7 +1,7 @@
 import "jest-xml-matcher";
 import { advanceTo, advanceBy } from "jest-date-mock";
 import { Suite, Test } from "mocha";
-import fs from "fs";
+import fs from "node:fs";
 
 import RunnerMock from "./RunnerMock";
 import CypressCircleCIReporter from "../src";
@@ -14,12 +14,33 @@ function formatDate(date: Date) {
   return date.toISOString().slice(0, -5);
 }
 
+function readOutputXML(dir = "./test_results/cypress"): string {
+  const files = fs.readdirSync(dir);
+  return fs.readFileSync(`${dir}/${files[0]}`, "utf-8");
+}
+
 describe("reporter", () => {
   beforeEach(() => {
     const directory = `./test_results/cypress`;
     if (fs.existsSync(directory)) {
       fs.rmSync(directory, { recursive: true });
     }
+  });
+
+  it(`throws error if 'resultFileName' does not contain '[hash]'`, () => {
+    const suite = new Suite("root");
+    suite.root = true;
+    suite.file = "path/to/file.spec.ts";
+
+    const runnerMock = new RunnerMock(suite, false);
+
+    expect(() => {
+      new CypressCircleCIReporter(runnerMock, {
+        reporterOptions: {
+          resultFileName: "cypress",
+        },
+      });
+    }).toThrow();
   });
 
   it("creates proper xml for test run", () => {
@@ -88,11 +109,7 @@ describe("reporter", () => {
     const test4DurationFormatted = formatDuration(test4.duration);
     const test5DurationFormatted = formatDuration(test5.duration);
 
-    const files = fs.readdirSync("./test_results/cypress");
-    const actualXML = fs.readFileSync(
-      `./test_results/cypress/${files[0]}`,
-      "utf-8",
-    );
+    const actualXML = readOutputXML();
     const expectedXML = `
       <?xml version="1.0" encoding="UTF-8"?>
       <testsuite name="cypress" timestamp="${startDateISO}" time="${testRunDurationFormatted}" tests="5" failures="2" skipped="1">
@@ -148,15 +165,331 @@ describe("reporter", () => {
     const testRunDurationFormatted = formatDuration(testDuration);
     const test1DurationFormatted = formatDuration(test1.duration);
 
-    const files = fs.readdirSync("./test_results/cypress");
-    const actualXML = fs.readFileSync(
-      `./test_results/cypress/${files[0]}`,
-      "utf-8",
-    );
+    const actualXML = readOutputXML();
     const expectedXML = `
       <?xml version="1.0" encoding="UTF-8"?>
       <testsuite name="cypress" timestamp="${startDateISO}" time="${testRunDurationFormatted}" tests="1" failures="0" skipped="0">
         <testcase name="${test1.title}" file="spec/${testFile}" time="${test1DurationFormatted}" classname="root"/>
+      </testsuite>`;
+
+    expect(actualXML).toEqualXML(expectedXML);
+  });
+
+  it("writes xml to a custom resultsDir", () => {
+    const customDir = "./test_results/custom-dir";
+
+    const startDate = new Date();
+    const startDateISO = formatDate(startDate);
+    advanceTo(startDate);
+
+    const testDuration = 100;
+    const testFile = "path/to/file.spec.ts";
+
+    const test1 = new Test("test1");
+    test1.duration = 500;
+
+    const suite = new Suite("root");
+    suite.root = true;
+    suite.file = testFile;
+    suite.addTest(test1);
+
+    const runnerMock = new RunnerMock(suite, false);
+    new CypressCircleCIReporter(runnerMock, {
+      reporterOptions: { resultsDir: customDir, consoleOutput: false },
+    });
+
+    runnerMock.start();
+    runnerMock.startSuite(suite);
+    runnerMock.pass(test1);
+
+    advanceBy(testDuration);
+    runnerMock.end();
+
+    const testRunDurationFormatted = formatDuration(testDuration);
+    const test1DurationFormatted = formatDuration(test1.duration);
+
+    const actualXML = readOutputXML(customDir);
+    const expectedXML = `
+      <?xml version="1.0" encoding="UTF-8"?>
+      <testsuite name="cypress" timestamp="${startDateISO}" time="${testRunDurationFormatted}" tests="1" failures="0" skipped="0">
+        <testcase name="test1" file="${testFile}" time="${test1DurationFormatted}" classname="root"/>
+      </testsuite>`;
+
+    expect(actualXML).toEqualXML(expectedXML);
+
+    fs.rmSync(customDir, { recursive: true });
+  });
+
+  it("uses time='0' when test duration is undefined", () => {
+    const startDate = new Date();
+    const startDateISO = formatDate(startDate);
+    advanceTo(startDate);
+
+    const testDuration = 100;
+    const testFile = "path/to/file.spec.ts";
+
+    const test1 = new Test("no-duration-test");
+    // duration intentionally left undefined
+
+    const suite = new Suite("root");
+    suite.root = true;
+    suite.file = testFile;
+    suite.addTest(test1);
+
+    const runnerMock = new RunnerMock(suite, false);
+    new CypressCircleCIReporter(runnerMock, {
+      reporterOptions: { consoleOutput: false },
+    });
+
+    runnerMock.start();
+    runnerMock.startSuite(suite);
+    runnerMock.pass(test1);
+
+    advanceBy(testDuration);
+    runnerMock.end();
+
+    const testRunDurationFormatted = formatDuration(testDuration);
+
+    const actualXML = readOutputXML();
+    const expectedXML = `
+      <?xml version="1.0" encoding="UTF-8"?>
+      <testsuite name="cypress" timestamp="${startDateISO}" time="${testRunDurationFormatted}" tests="1" failures="0" skipped="0">
+        <testcase name="no-duration-test" file="${testFile}" time="0" classname="root"/>
+      </testsuite>`;
+
+    expect(actualXML).toEqualXML(expectedXML);
+  });
+
+  it("produces dotted classname for deeply nested suites", () => {
+    const startDate = new Date();
+    const startDateISO = formatDate(startDate);
+    advanceTo(startDate);
+
+    const testDuration = 100;
+    const testFile = "path/to/file.spec.ts";
+
+    const test1 = new Test("deep-test");
+    test1.duration = 500;
+
+    const grandchildSuite = new Suite("grandchild");
+    const childSuite = new Suite("child");
+    const rootSuite = new Suite("root");
+    rootSuite.root = true;
+    rootSuite.file = testFile;
+
+    grandchildSuite.addTest(test1);
+    childSuite.addSuite(grandchildSuite);
+    rootSuite.addSuite(childSuite);
+
+    const runnerMock = new RunnerMock(rootSuite, false);
+    new CypressCircleCIReporter(runnerMock, {
+      reporterOptions: { consoleOutput: false },
+    });
+
+    runnerMock.start();
+    runnerMock.startSuite(rootSuite);
+    runnerMock.startSuite(childSuite);
+    runnerMock.startSuite(grandchildSuite);
+    runnerMock.pass(test1);
+
+    advanceBy(testDuration);
+    runnerMock.end();
+
+    const testRunDurationFormatted = formatDuration(testDuration);
+    const test1DurationFormatted = formatDuration(test1.duration);
+
+    const actualXML = readOutputXML();
+    const expectedXML = `
+      <?xml version="1.0" encoding="UTF-8"?>
+      <testsuite name="cypress" timestamp="${startDateISO}" time="${testRunDurationFormatted}" tests="1" failures="0" skipped="0">
+        <testcase name="deep-test" file="${testFile}" time="${test1DurationFormatted}" classname="root.child.grandchild"/>
+      </testsuite>`;
+
+    expect(actualXML).toEqualXML(expectedXML);
+  });
+
+  it("strips ANSI escape codes from test titles in xml", () => {
+    const startDate = new Date();
+    const startDateISO = formatDate(startDate);
+    advanceTo(startDate);
+
+    const testDuration = 100;
+    const testFile = "path/to/file.spec.ts";
+
+    const test1 = new Test("\u001B[32mgreen test\u001B[0m");
+    test1.duration = 500;
+
+    const suite = new Suite("root");
+    suite.root = true;
+    suite.file = testFile;
+    suite.addTest(test1);
+
+    const runnerMock = new RunnerMock(suite, false);
+    new CypressCircleCIReporter(runnerMock, {
+      reporterOptions: { consoleOutput: false },
+    });
+
+    runnerMock.start();
+    runnerMock.startSuite(suite);
+    runnerMock.pass(test1);
+
+    advanceBy(testDuration);
+    runnerMock.end();
+
+    const testRunDurationFormatted = formatDuration(testDuration);
+    const test1DurationFormatted = formatDuration(test1.duration);
+
+    const actualXML = readOutputXML();
+    const expectedXML = `
+      <?xml version="1.0" encoding="UTF-8"?>
+      <testsuite name="cypress" timestamp="${startDateISO}" time="${testRunDurationFormatted}" tests="1" failures="0" skipped="0">
+        <testcase name="green test" file="${testFile}" time="${test1DurationFormatted}" classname="root"/>
+      </testsuite>`;
+
+    expect(actualXML).toEqualXML(expectedXML);
+  });
+
+  it("falls back to err.inspect() for failure message when err.message is absent", () => {
+    const startDate = new Date();
+    const startDateISO = formatDate(startDate);
+    advanceTo(startDate);
+
+    const testDuration = 100;
+    const testFile = "path/to/file.spec.ts";
+
+    const test1 = new Test("test1");
+    test1.duration = 500;
+
+    const suite = new Suite("root");
+    suite.root = true;
+    suite.file = testFile;
+    suite.addTest(test1);
+
+    const runnerMock = new RunnerMock(suite, false);
+    new CypressCircleCIReporter(runnerMock, {
+      reporterOptions: { consoleOutput: false },
+    });
+
+    runnerMock.start();
+    runnerMock.startSuite(suite);
+    runnerMock.fail(test1, {
+      inspect: () => "inspected error",
+    });
+
+    advanceBy(testDuration);
+    runnerMock.end();
+
+    const testRunDurationFormatted = formatDuration(testDuration);
+    const test1DurationFormatted = formatDuration(test1.duration);
+
+    const actualXML = readOutputXML();
+    const expectedXML = `
+      <?xml version="1.0" encoding="UTF-8"?>
+      <testsuite name="cypress" timestamp="${startDateISO}" time="${testRunDurationFormatted}" tests="1" failures="1" skipped="0">
+        <testcase name="test1" file="${testFile}" time="${test1DurationFormatted}" classname="root">
+          <failure message="inspected error" type="">
+            <![CDATA[inspected error]]>
+          </failure>
+        </testcase>
+      </testsuite>`;
+
+    expect(actualXML).toEqualXML(expectedXML);
+  });
+
+  it("strips invalid XML characters from failure messages", () => {
+    const startDate = new Date();
+    const startDateISO = formatDate(startDate);
+    advanceTo(startDate);
+
+    const testDuration = 100;
+    const testFile = "path/to/file.spec.ts";
+
+    const test1 = new Test("test1");
+    test1.duration = 500;
+
+    const suite = new Suite("root");
+    suite.root = true;
+    suite.file = testFile;
+    suite.addTest(test1);
+
+    const runnerMock = new RunnerMock(suite, false);
+    new CypressCircleCIReporter(runnerMock, {
+      reporterOptions: { consoleOutput: false },
+    });
+
+    runnerMock.start();
+    runnerMock.startSuite(suite);
+    runnerMock.fail(test1, {
+      name: "BadError",
+      message: "error\u0000with\u0007invalid",
+      stack: "stack\u0000with\u0007invalid",
+    });
+
+    advanceBy(testDuration);
+    runnerMock.end();
+
+    const testRunDurationFormatted = formatDuration(testDuration);
+    const test1DurationFormatted = formatDuration(test1.duration);
+
+    const actualXML = readOutputXML();
+    const expectedXML = `
+      <?xml version="1.0" encoding="UTF-8"?>
+      <testsuite name="cypress" timestamp="${startDateISO}" time="${testRunDurationFormatted}" tests="1" failures="1" skipped="0">
+        <testcase name="test1" file="${testFile}" time="${test1DurationFormatted}" classname="root">
+          <failure message="errorwithinvalid" type="BadError">
+            <![CDATA[stackwithinvalid]]>
+          </failure>
+        </testcase>
+      </testsuite>`;
+
+    expect(actualXML).toEqualXML(expectedXML);
+  });
+
+  it("assigns the correct file attribute when tests span multiple suites", () => {
+    const startDate = new Date();
+    const startDateISO = formatDate(startDate);
+    advanceTo(startDate);
+
+    const testDuration = 100;
+
+    const test1 = new Test("test1");
+    test1.duration = 500;
+    const test2 = new Test("test2");
+    test2.duration = 300;
+
+    const rootSuite = new Suite("root");
+    rootSuite.root = true;
+    rootSuite.file = "path/to/file1.spec.ts";
+    rootSuite.addTest(test1);
+
+    const secondSuite = new Suite("second");
+    secondSuite.file = "path/to/file2.spec.ts";
+    secondSuite.addTest(test2);
+
+    const runnerMock = new RunnerMock(rootSuite, false);
+    new CypressCircleCIReporter(runnerMock, {
+      reporterOptions: { consoleOutput: false },
+    });
+
+    runnerMock.start();
+    runnerMock.startSuite(rootSuite);
+    runnerMock.pass(test1);
+    runnerMock.startSuite(secondSuite);
+    runnerMock.pass(test2);
+
+    advanceBy(testDuration);
+    runnerMock.end();
+
+    const testRunDurationFormatted = formatDuration(testDuration);
+    const test1DurationFormatted = formatDuration(test1.duration);
+    const test2DurationFormatted = formatDuration(test2.duration);
+
+    const actualXML = readOutputXML();
+    const expectedXML = `
+      <?xml version="1.0" encoding="UTF-8"?>
+      <testsuite name="cypress" timestamp="${startDateISO}" time="${testRunDurationFormatted}" tests="2" failures="0" skipped="0">
+        <testcase name="test1" file="path/to/file1.spec.ts" time="${test1DurationFormatted}" classname="root"/>
+        <testcase name="test2" file="path/to/file2.spec.ts" time="${test2DurationFormatted}" classname="second"/>
       </testsuite>`;
 
     expect(actualXML).toEqualXML(expectedXML);
@@ -240,21 +573,5 @@ describe("reporter", () => {
     const output = captured.join("");
     expect(output).not.toContain("✓");
     expect(output).not.toContain("passing");
-  });
-
-  it(`throws error if 'resultFileName' does not contain '[hash]'`, () => {
-    const suite = new Suite("root");
-    suite.root = true;
-    suite.file = "path/to/file.spec.ts";
-
-    const runnerMock = new RunnerMock(suite, false);
-
-    expect(() => {
-      new CypressCircleCIReporter(runnerMock, {
-        reporterOptions: {
-          resultFileName: "cypress",
-        },
-      });
-    }).toThrow();
   });
 });

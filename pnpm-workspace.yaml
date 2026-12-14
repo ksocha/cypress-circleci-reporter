@@ -1,5 +1,5 @@
-onlyBuiltDependencies:
-  - cypress
-  - esbuild
+allowBuilds:
+  cypress: true
+  esbuild: true
 
 sideEffectsCache: false
