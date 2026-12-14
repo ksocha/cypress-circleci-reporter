@@ -1,12 +1,12 @@
 import { create } from "xmlbuilder2";
 import Mocha, { Runner, Test, type MochaOptions } from "mocha";
-import createStatsCollector from "mocha/lib/stats-collector";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { stripVTControlCharacters as stripAnsi } from "node:util";
 
 const {
+  EVENT_RUN_BEGIN,
   EVENT_RUN_END,
   EVENT_TEST_BEGIN,
   EVENT_TEST_FAIL,
@@ -15,10 +15,11 @@ const {
   EVENT_SUITE_BEGIN,
 } = Runner.constants;
 
-// A subset of invalid characters as defined in http://www.w3.org/TR/xml/#charsets that can occur in e.g. stacktraces
-// regex lifted from https://github.com/MylesBorins/xml-sanitizer/ (licensed MIT)
+// Characters that are invalid or discouraged in XML 1.0 (http://www.w3.org/TR/xml/#charsets) and can occur in e.g. stacktraces.
+// With the `u` flag the surrogate range only matches lone surrogates, so emoji are kept.
+// Based on https://github.com/MylesBorins/xml-sanitizer/ (licensed MIT)
 const INVALID_CHARACTERS_REGEX =
-  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007f-\u0084\u0086-\u009f\uD800-\uDFFF\uFDD0-\uFDFF\uFFFF\uC008]/g; // eslint-disable-line no-control-regex
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u0084\u0086-\u009F\uD800-\uDFFF\uFDD0-\uFDEF\uFFFE\uFFFF]/gu; // eslint-disable-line no-control-regex
 
 function removeInvalidCharacters(input: string) {
   return input ? input.replace(INVALID_CHARACTERS_REGEX, "") : input;
@@ -41,10 +42,13 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
 
   private testStartedAt = Date.now();
 
+  private runStartedAt = Date.now();
+
+  private counts = { passed: 0, failed: 0, pending: 0 };
+
   constructor(runner: Runner, options?: MochaOptions) {
     super(runner, options);
 
-    createStatsCollector(runner);
     const projectPath: string | undefined = options?.reporterOptions?.project;
     const resultsDir: string =
       options?.reporterOptions?.resultsDir || "./test_results/cypress";
@@ -67,6 +71,10 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
       },
     );
 
+    runner.on(EVENT_RUN_BEGIN, () => {
+      this.runStartedAt = Date.now();
+    });
+
     runner.on(EVENT_SUITE_BEGIN, (suite) => {
       if (suite.file) {
         this.file = path.join(projectPath || "", suite.file);
@@ -81,15 +89,19 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
     });
 
     runner.on(EVENT_TEST_PASS, (test) => {
-      root.ele("testcase", this.getTestcaseAttributes(test));
+      const duration = this.getDuration(test);
+
+      this.counts.passed += 1;
+      root.ele("testcase", this.getTestcaseAttributes(test, duration));
       if (consoleOutput) {
         process.stdout.write(
-          `  ✓ ${stripAnsi(test.fullTitle())} (${test.duration || 0}ms)\n`,
+          `  ✓ ${stripAnsi(test.fullTitle())} (${duration}ms)\n`,
         );
       }
     });
 
     runner.on(EVENT_TEST_FAIL, (test, err) => {
+      const duration = this.getDuration(test);
       let message = "";
       if (err.message && typeof err.message.toString === "function") {
         message = String(err.message);
@@ -99,8 +111,9 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
 
       const failureMessage = err.stack || message;
 
+      this.counts.failed += 1;
       root
-        .ele("testcase", this.getTestcaseAttributes(test))
+        .ele("testcase", this.getTestcaseAttributes(test, duration))
         .ele("failure", {
           message: removeInvalidCharacters(message) || "",
           type: err.name || "",
@@ -108,7 +121,7 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
         .ele({ $: removeInvalidCharacters(failureMessage) });
       if (consoleOutput) {
         process.stdout.write(
-          `  ✗ ${stripAnsi(test.fullTitle())} (${test.duration || 0}ms)\n`,
+          `  ✗ ${stripAnsi(test.fullTitle())} (${duration}ms)\n`,
         );
         process.stdout.write(`      ${message}\n`);
       }
@@ -116,25 +129,29 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
 
     runner.on(EVENT_TEST_PENDING, (test) => {
       // skipped tests don't run, so elapsed time (e.g. from hooks) isn't theirs
-      root.ele("testcase", this.getTestcaseAttributes(test, 0));
+      const duration = this.getDuration(test, 0);
+
+      this.counts.pending += 1;
+      root.ele("testcase", this.getTestcaseAttributes(test, duration));
       if (consoleOutput) {
         process.stdout.write(`  - ${stripAnsi(test.fullTitle())} (pending)\n`);
       }
     });
 
     runner.on(EVENT_RUN_END, () => {
-      root.att("time", ((runner.stats?.duration || 0) / 1000).toFixed(4));
-      root.att("tests", String(runner.stats?.tests || 0));
-      root.att("failures", String(runner.stats?.failures || 0));
-      root.att("skipped", String(runner.stats?.pending || 0));
+      const { passed, failed, pending } = this.counts;
+      const duration = (Date.now() - this.runStartedAt) / 1000;
+
+      // Counted here rather than read from `runner.stats`, whose `tests` can
+      // leave out skipped tests, so the totals always match the testcases.
+      root.att("time", duration.toFixed(4));
+      root.att("tests", String(passed + failed + pending));
+      root.att("failures", String(failed));
+      root.att("skipped", String(pending));
 
       if (consoleOutput) {
-        const passed = runner.stats?.passes || 0;
-        const failed = runner.stats?.failures || 0;
-        const pending = runner.stats?.pending || 0;
-        const duration = ((runner.stats?.duration || 0) / 1000).toFixed(2);
         process.stdout.write(
-          `\n  ${passed} passing, ${failed} failing, ${pending} pending (${duration}s)\n\n`,
+          `\n  ${passed} passing, ${failed} failing, ${pending} pending (${duration.toFixed(2)}s)\n\n`,
         );
       }
 
@@ -157,16 +174,20 @@ class CypressCircleCIReporter extends Mocha.reporters.Base {
   // Cypress reports no duration for some failures (e.g. command timeouts).
   // Recording 0 makes CircleCI's timing-based splitting treat those specs as
   // free, so fall back to the time since the test began (or the previous ended).
-  private getTestcaseAttributes = (
+  private getDuration = (
     test: Test,
     fallbackDuration = Date.now() - this.testStartedAt,
   ) => {
     this.testStartedAt = Date.now();
+    return test.duration ?? fallbackDuration;
+  };
+
+  private getTestcaseAttributes = (test: Test, duration: number) => {
     return {
-      name: stripAnsi(test.title),
+      name: removeInvalidCharacters(stripAnsi(test.title)),
       file: this.file,
-      time: ((test.duration ?? fallbackDuration) / 1000).toFixed(4),
-      classname: stripAnsi(getClassname(test)),
+      time: (duration / 1000).toFixed(4),
+      classname: removeInvalidCharacters(stripAnsi(getClassname(test))),
     };
   };
 }
